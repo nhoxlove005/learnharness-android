@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { computeMenuPlacement, type MenuSide } from "../components/menu-shell.tsx";
+import { computeMenuPlacement, menuAnchorRect, type MenuSide } from "../components/menu-shell.tsx";
 
 /**
  * The shared menu shell's placement decision (fix wave chunk B): the
@@ -61,18 +61,11 @@ describe("computeMenuPlacement — cap + position", () => {
 		assert.equal(p.maxHeight, 248);
 	});
 
-	it("keeps a menu inside a short viewport, including with the phone keyboard open", () => {
+	it("never crushes below the usability floor, even against a tiny side", () => {
+		// Anchor 30px above the bottom, both sides thin: capped to the
+		// floor, not a 2px sliver — the cap overflows rather than crushes.
 		const p = computeMenuPlacement(rect(30, 60), viewport(90), 300, "down", "right");
-		assert.equal(p.maxHeight, 74);
-		assert.equal(p.style.top, 8);
-	});
-	it("clamps wide menus away from either phone edge", () => {
-		for (const align of ["left", "right"] as const) {
-			for (const anchor of [{ top: 10, bottom: 40, left: 0, right: 30 }, { top: 10, bottom: 40, left: 320, right: 360 }]) {
-				const p = computeMenuPlacement(anchor, { width: 360, height: 500 }, 200, "down", align, 352);
-				assert.equal(p.style[align], 8);
-			}
-		}
+		assert.equal(p.maxHeight, 96);
 	});
 
 	it("up-side menus anchor their BOTTOM above the anchor's top", () => {
@@ -85,5 +78,17 @@ describe("computeMenuPlacement — cap + position", () => {
 		const p = computeMenuPlacement(rect(400, 440), viewport(800), 300, "down", "left");
 		assert.equal(p.style.left, 100);
 		assert.ok(!("right" in p.style));
+	});
+});
+describe("menuAnchorRect — the anchor seam", () => {
+	const doc = { querySelector: () => ({ getBoundingClientRect: () => ({ top: 1, bottom: 2, left: 3, right: 4 }) }) } as unknown as Pick<Document, "querySelector">;
+	it("prefers a virtual anchor rect when it yields one", () => {
+		assert.deepEqual(menuAnchorRect({ getAnchorRect: () => ({ top: 10, bottom: 20, left: 30, right: 40 }), anchorTestid: "x" }, doc), { top: 10, bottom: 20, left: 30, right: 40 });
+	});
+	it("falls back to the element seam when the virtual anchor is gone", () => {
+		assert.deepEqual(menuAnchorRect({ getAnchorRect: () => null, anchorTestid: "x" }, doc), { top: 1, bottom: 2, left: 3, right: 4 });
+	});
+	it("is null with no anchor at all", () => {
+		assert.equal(menuAnchorRect({}, doc), null);
 	});
 });

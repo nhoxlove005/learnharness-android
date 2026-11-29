@@ -9,7 +9,7 @@
  * control together) and the control itself locks — the row owns the dim.
  */
 
-import { useState, type ComponentPropsWithRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /** A section block: pronounced mono heading + content. */
@@ -71,7 +71,7 @@ export function SettingsRow({
 	dimmed?: boolean;
 }) {
 	return (
-		<div data-testid={testid} className={cn("lh-settings-row flex items-center justify-between gap-4 py-1", dimmed && "opacity-40")}>
+		<div data-testid={testid} className={cn("flex items-center justify-between gap-4 py-1", dimmed && "opacity-40")}>
 			<span className="min-w-0">
 				<span className="block font-prose text-(length:--lh-prose-size)">{label}</span>
 				{hint && <span className="block text-xs text-muted-foreground/70">{hint}</span>}
@@ -95,7 +95,7 @@ export function SettingsMenuTrigger({
 		{...props}
 		disabled={disabled}
 		className={cn(
-			"lh-settings-trigger flex h-7 items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors",
+			"flex h-7 items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors",
 			disabled || unavailable ? "cursor-not-allowed" : "hover:border-muted-foreground/50",
 			className,
 		)}
@@ -103,6 +103,25 @@ export function SettingsMenuTrigger({
 		<span className="min-w-0 flex-1 truncate">{value}</span>
 		<span aria-hidden className="text-muted-foreground">▾</span>
 	</button>;
+}
+
+export function SettingsSegmentedControl<T extends string>({ label, options, value, disabled, testidPrefix, onChange }: {
+	label: string;
+	options: readonly { value: T; label: string }[];
+	value: T;
+	disabled?: boolean;
+	testidPrefix?: string;
+	onChange: (value: T) => void;
+}) {
+	return <div role="radiogroup" aria-label={label} className="flex rounded-lg border border-border/60 bg-muted/30 p-0.5">
+		{options.map(option => <button key={option.value} type="button" role="radio" aria-checked={option.value === value}
+			data-testid={testidPrefix ? `${testidPrefix}-${option.value}` : undefined}
+			disabled={disabled} onClick={() => onChange(option.value)}
+			className={cn("h-8 rounded-md px-3 text-sm font-medium transition-colors",
+				option.value === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
+			{option.label}
+		</button>)}
+	</div>;
 }
 
 /** The on/off switch — a plain button in the switch role. */
@@ -139,8 +158,9 @@ export function Toggle({
 			className={cn(
 				"relative h-4.5 w-8 shrink-0 rounded-full border border-border transition-colors",
 				// Owner (2026-09-20): on is a gray track with a WHITE disc (a full-white
-				// track was too loud); off stays the muted track.
-				checked ? "bg-muted-foreground" : "bg-muted",
+				// track was too loud); off stays the muted track. Theme wave: the on
+				// track is the theme accent (Default's accent IS that gray).
+				checked ? "bg-(--lh-accent)" : "bg-muted",
 				disabled && "cursor-not-allowed",
 			)}
 		>
@@ -202,6 +222,31 @@ export function ThinSelect({
 	);
 }
 
+/** Shared graph/settings range control; the label and value stay paired. */
+export function SettingsSlider({ label, min, max, step, value, display, onChange, disabled, showLabel = true }: {
+	label: string;
+	min?: number;
+	max?: number;
+	step?: number;
+	value: number;
+	display?: string;
+	/** SettingsRow supplies the visible label when false. */
+	showLabel?: boolean;
+	onChange: (value: number) => void;
+	disabled?: boolean;
+}) {
+	return <label className={`flex flex-col gap-1${disabled ? " opacity-40" : ""}`}>
+		<span className="flex items-center justify-between text-[11px] text-muted-foreground">
+			{showLabel && label}<span className="tabular-nums">{display ?? value}</span>
+		</span>
+		<input type="range" aria-label={label} min={min} max={max} step={step} value={value} disabled={disabled}
+			onChange={(e) => onChange(Number(e.target.value))} className="h-1.5 w-full accent-primary" />
+	</label>;
+}
+
+/** Internal acknowledgement: false retains a rejected/unsaved draft. */
+export type SettingsCommitResult = boolean | Promise<boolean>;
+
 /** A thin hex/text input committing on blur + Enter (settings pace, not
  *  typing pace — every commit is a section PUT). */
 export function CommitInput({
@@ -211,6 +256,10 @@ export function CommitInput({
 	ariaLabel,
 	testid,
 	type = "text",
+	disabled,
+	min,
+	max,
+	step,
 }: {
 	/** "" = unset (the factory default). Mirrors the STORED record —
 	 *  after a clamped/normalized commit this flows back and the field
@@ -218,37 +267,78 @@ export function CommitInput({
 	 *  displaying "-5" while 12 was stored). */
 	value: string;
 	placeholder?: string;
-	onCommit: (next: string) => void;
+	onCommit: (next: string) => SettingsCommitResult;
 	ariaLabel: string;
 	testid?: string;
 	type?: "text" | "number";
+	disabled?: boolean;
+	min?: number;
+	max?: number;
+	step?: number;
 }) {
-	// The draft exists only while editing; a blur shows the record's value
-	// again — commit-on-blur/Enter (owner ruling), the field honest about
-	// what landed.
-	const [draft, setDraft] = useState(value);
-	const [editing, setEditing] = useState(false);
+	// Keep the native editing buffer: number inputs can display an incomplete
+	// token while exposing value="" and badInput=true. Writing a controlled
+	// value back on blur/render would erase text we cannot reconstruct.
+	const [initialValue] = useState(value);
+	const [, renderAcknowledgement] = useState(0);
+	const input = useRef<HTMLInputElement>(null);
+	const dirty = useRef(false);
+	const revision = useRef(0);
+	const latestCommit = useRef(0);
+	const pending = useRef(new Set<number>());
+	useLayoutEffect(() => {
+		if (!dirty.current && input.current && input.current.value !== value) {
+			input.current.value = value;
+		}
+	});
+
+	const commit = async (element: HTMLInputElement) => {
+		if (disabled || !dirty.current || element.validity?.badInput) return;
+		const version = revision.current;
+		if (pending.current.has(version)) return;
+		const next = element.value.trim();
+		if (next === value && pending.current.size === 0) {
+			dirty.current = false;
+			renderAcknowledgement((n) => n + 1);
+			return;
+		}
+		const ticket = ++latestCommit.current;
+		pending.current.add(version);
+		try {
+			const accepted = await onCommit(next);
+			if (accepted && input.current === element && revision.current === version && latestCommit.current === ticket) {
+				dirty.current = false;
+				// Reconcile even when normalization accepted the old canonical value.
+				renderAcknowledgement((n) => n + 1);
+			}
+		} catch {
+			// Domain adapters own error presentation; a rejected save keeps text.
+		} finally {
+			pending.current.delete(version);
+		}
+	};
 	return (
 		<input
+			ref={input}
 			type={type}
-			value={editing ? draft : value}
+			defaultValue={initialValue}
 			placeholder={placeholder}
 			aria-label={ariaLabel}
 			data-testid={testid}
-			onChange={(e) => {
-				setEditing(true);
-				setDraft(e.target.value);
+			disabled={disabled}
+			min={min}
+			max={max}
+			step={step}
+			onInput={() => {
+				dirty.current = true;
+				revision.current++;
 			}}
-			onBlur={() => {
-				if (!editing) return;
-				setEditing(false);
-				const next = draft.trim();
-				if (next !== value) onCommit(next);
-			}}
+			onBlur={(e) => { void commit(e.currentTarget); }}
 			onKeyDown={(e) => {
 				if (e.key === "Enter") e.currentTarget.blur();
 				if (e.key === "Escape") {
-					setEditing(false);
+					e.preventDefault();
+					e.stopPropagation();
 					e.currentTarget.blur();
 				}
 			}}
