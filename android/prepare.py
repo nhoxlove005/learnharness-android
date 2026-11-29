@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bundle the existing production server and checksum-pinned Android runtime."""
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -16,13 +17,33 @@ REPO = ROOT.parent
 CACHE = ROOT / "runtime/cache"
 NATIVE = ROOT / "app/src/main/jniLibs/arm64-v8a"
 ASSETS = ROOT / "app/src/main/assets"
-BASE = "https://grimler.se/termux/termux-main/"
+BASE = "https://packages-cf.termux.dev/apt/termux-main/"
 RESVG_REV = "9ca058462ac529120c8cc84ddcd6fef644cc5406"
 RESVG_SHA256 = "7ce8697451237577d473361aa688917a48cba00c4a8f3302a833455c9c2013fa"
 
 
 def run(*args, **kwargs):
     return subprocess.check_output(args, **kwargs).decode().strip()
+
+
+def fetch_termux_index(base_url):
+    req = urllib.request.Request(
+        base_url + "dists/stable/main/binary-aarch64/Packages.gz",
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    with urllib.request.urlopen(req) as resp:
+        raw = gzip.decompress(resp.read()).decode("utf-8", errors="replace")
+    index = {}
+    for block in raw.strip().split("\n\n"):
+        entry = {}
+        for line in block.splitlines():
+            if ": " in line and not line.startswith(" "):
+                key, value = line.split(": ", 1)
+                entry[key] = value.strip()
+        pkg_name = entry.get("Package")
+        if pkg_name and "Filename" in entry and "SHA256" in entry:
+            index[pkg_name] = entry
+    return index
 
 
 def download(url, file, algorithm, expected):
@@ -73,7 +94,7 @@ def build_resvg():
         "CC_aarch64_linux_android": str(linker),
         "CXX_aarch64_linux_android": str(linker.parent / "aarch64-linux-android24-clang++"),
         "AR_aarch64_linux_android": str(linker.parent / "llvm-ar"),
-        "AR_aarch64-linux-android": str(linker.parent / "llvm-ar"),
+        "AR_aarch64_linux_android": str(linker.parent / "llvm-ar"),
         "RUSTFLAGS": (env.get("RUSTFLAGS", "") + " -C link-arg=-Wl,-z,max-page-size=16384").strip(),
     })
     subprocess.run(["cargo", "+1.99.1", "build", "--release", "--locked", "--target", "aarch64-linux-android"], cwd=source, env=env, check=True)
@@ -94,9 +115,11 @@ def main():
         shutil.rmtree(unpacked)
     unpacked.mkdir()
     packages = json.loads((ROOT / "runtime/termux-lock.json").read_text())
+    termux_index = fetch_termux_index(BASE)
     for name, package in packages.items():
+        live = termux_index.get(package.get("Package", name)) or termux_index.get(name) or package
         file = CACHE / (name + ".deb")
-        download(BASE + package["Filename"], file, "sha256", bytes.fromhex(package["SHA256"]))
+        download(BASE + live["Filename"], file, "sha256", bytes.fromhex(live["SHA256"]))
         member = next(x for x in run("ar", "t", str(file)).splitlines() if x.startswith("data.tar."))
         data = subprocess.check_output(["ar", "p", str(file), member])
         subprocess.run(["bsdtar", "-xf", "-", "-C", str(unpacked)], input=data, check=True)
