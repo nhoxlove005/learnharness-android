@@ -16,7 +16,7 @@ REPO = ROOT.parent
 CACHE = ROOT / "runtime/cache"
 NATIVE = ROOT / "app/src/main/jniLibs/arm64-v8a"
 ASSETS = ROOT / "app/src/main/assets"
-BASE = "https://packages.termux.dev/apt/termux-main/"
+BASE = "https://grimler.se/termux/termux-main/"
 RESVG_REV = "9ca058462ac529120c8cc84ddcd6fef644cc5406"
 RESVG_SHA256 = "7ce8697451237577d473361aa688917a48cba00c4a8f3302a833455c9c2013fa"
 
