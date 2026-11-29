@@ -49,7 +49,9 @@ def fetch_termux_index(base_url):
 def download(url, file, algorithm, expected):
     if not file.exists():
         temporary = file.with_suffix(".part")
-        urllib.request.urlretrieve(url, temporary)
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req) as resp:
+            temporary.write_bytes(resp.read())
         temporary.rename(file)
     if hashlib.new(algorithm, file.read_bytes()).digest() != expected:
         raise RuntimeError(f"Checksum mismatch: {file.name}")
